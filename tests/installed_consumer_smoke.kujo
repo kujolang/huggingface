@@ -1,0 +1,9 @@
+test_setup { from huggingface import create_client, huggingface_provider }
+
+test "installed root exports resolve without source checkout" {
+	client := create_client({"base_url": "https://router.huggingface.co", "token": "fixture-token"})
+	assert_equal(client["base_url"], "https://router.huggingface.co")
+	provider := huggingface_provider({"model": "fixture/model"})
+	assert_equal(provider["name"], "huggingface")
+	assert_equal(provider["driver"]["id"], "huggingface-openai-compatible")
+}

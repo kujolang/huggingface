@@ -101,8 +101,9 @@ consumer smoke with `KUJO_MODULE_PATH` unset.
 
 ## Installed Consumer Smoke
 
-PASS — package-root native import, client, native fixture operation, provider
-factory, and transitive AI SDK driver resolution were verified.
+PASS — package-root native client, provider factory, and transitive AI SDK
+driver resolution were verified; native fixture operations are covered by the
+source release gate.
 
 ## Live Validation
 
