@@ -1,0 +1,19 @@
+test_setup { from src.provider import huggingface_provider, huggingface_driver }
+
+test "driver exposes the public contract and compatible chat descriptor" {
+	provider := huggingface_provider({"model": "fixture/model"})
+	driver := huggingface_driver()
+	assert_equal(provider["name"], "huggingface")
+	assert_equal(driver["version"], "1.0.0")
+	encoded := driver["encode_chat"]({"provider": provider, "messages": [{"role": "user", "content": "hi"}], "resolved_options": {"model": "fixture/model", "stream": false}})
+	assert_equal(encoded["url"], "https://router.huggingface.co/v1/chat/completions")
+	decoded := driver["decode_chat"]({"data": {"id": "fixture", "model": "fixture/model", "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}}, "fallback_model": "fixture/model"})
+	assert_true(decoded["ok"])
+	assert_equal(decoded["usage"]["total_tokens"], 3)
+}
+
+test "driver handles provider errors" {
+	result := huggingface_driver()["decode_error"]({"data": {"error": {"message": "bad request", "type": "invalid_request_error"}}})
+	assert_true(result["matched"])
+	assert_equal(result["provider_code"], "huggingface_error")
+}

@@ -1,0 +1,17 @@
+from huggingface import create_client, chat
+
+client := create_client({
+	"model": "openai/gpt-oss-120b:fastest",
+	"provider": "auto",
+})
+
+result := chat(client, {
+	"messages": [
+		{
+			"role": "user",
+			"content": "Explain Kujo in one sentence.",
+		},
+	],
+})
+
+print(result["output_text"])

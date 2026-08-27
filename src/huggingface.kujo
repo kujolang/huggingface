@@ -1,0 +1,73 @@
+func get(obj, key, fallback) {
+	if type(obj) == "dict" && has_key(obj, key) { return obj[key] }
+	return fallback
+}
+
+func trim_slash(value) {
+	result := trim(value)
+	if ends_with(result, "/") { return substring(result, 0, len(result) - 1) }
+	return result
+}
+
+func host_of(url) {
+	parts := split(url, "/")
+	if len(parts) >= 3 { return lower(parts[2]) }
+	return ""
+}
+
+func valid_host(url) {
+	if type(url) != "string" || trim(url) == "" { return {"ok": false, "error": "Hugging Face endpoint must be a non-empty URL."} }
+	value := trim_slash(url)
+	if contains(value, "@") || contains(value, "?") || contains(value, "#") || contains(value, "\r") || contains(value, "\n") { return {"ok": false, "error": "Hugging Face endpoint contains unsafe URL characters."} }
+	host := host_of(value)
+	if host != "huggingface.co" && host != "router.huggingface.co" {
+		if ends_with(host, ".huggingface.co") { }
+		else { return {"ok": false, "error": "Hugging Face endpoint host is not approved."} }
+	}
+	if contains(lower(value), "http://") { return {"ok": false, "error": "Remote Hugging Face endpoints must use HTTPS."} }
+	if contains(lower(value), "https://") { return {"ok": true, "host": value} }
+	return {"ok": false, "error": "Remote Hugging Face endpoints must use HTTPS."}
+}
+
+func create_client_impl(config) {
+	if type(config) != "dict" { config := {} }
+	base_url := trim_slash(get(config, "base_url", "https://router.huggingface.co"))
+	check := valid_host(base_url)
+	token := get(config, "token", env("HF_TOKEN"))
+	if type(token) != "string" { token := "" }
+	return {"base_url": base_url, "token": token, "model": get(config, "model", ""), "provider": get(config, "provider", "auto"), "timeout": get(config, "timeout", 60.0), "transport": get(config, "transport", null), "validation_error": get(check, "error", "")}
+}
+
+func redact(value, secret) { if type(value) == "string" && type(secret) == "string" && secret != "" { return replace(value, secret, "[REDACTED]") }; return value }
+func headers(client) { result := {"Content-Type": "application/json"}; if get(client, "token", "") != "" { result["Authorization"] := "Bearer " + client["token"] }; return result }
+func transport_for(client) { if type(get(client, "transport", null)) == "function" { return client["transport"] }; return http_request }
+
+func call(client, operation, path, payload) {
+	if get(client, "validation_error", "") != "" { return {"ok": false, "operation": operation, "message": client["validation_error"]} }
+	body := ""
+	if type(payload) == "dict" { body := to_json(payload) }
+	options := {"method": "POST", "timeout": get(client, "timeout", 60.0), "_headers": headers(client), "_body": body}
+	result := transport_for(client)(client["base_url"] + path, options)
+	match result {
+		case Err(error): { return {"ok": false, "operation": operation, "message": redact(to_string(error), client["token"])} }
+		case Ok(response): {
+			status := get(response, "_status", get(response, "status", 0))
+			response_body := get(response, "_body", get(response, "body", ""))
+			if status < 200 || status > 299 { return {"ok": false, "operation": operation, "status_code": status, "message": redact(response_body, client["token"]), "request_id": ""} }
+			parsed := null
+			try { parsed = parse_json(response_body) } except err { return {"ok": false, "operation": operation, "message": "Malformed Hugging Face JSON response."} }
+			return {"ok": true, "operation": operation, "status_code": status, "data": parsed, "request_id": ""}
+		}
+	}
+}
+
+export create_client := create_client_impl
+export chat := func(client, options) {
+	if type(options) != "dict" { options := {} }
+	payload := options
+	if has_key(payload, "model") == 0 { payload["model"] := client["model"] }
+	if get(client, "provider", "auto") != "" && has_key(payload, "provider") == 0 { payload["provider"] := client["provider"] }
+	return call(client, "chat", "/v1/chat/completions", payload)
+}
+export feature_extraction := func(client, options) { return call(client, "feature_extraction", "/hf-inference/pipeline/feature-extraction", options) }
+export list_models := func(client) { return call(client, "list_models", "/v1/models", {}) }

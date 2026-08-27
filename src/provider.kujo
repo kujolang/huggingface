@@ -1,0 +1,33 @@
+func get(obj, key, fallback) { if type(obj) == "dict" && has_key(obj, key) { return obj[key] }; return fallback }
+func provider_impl(config) {
+	if type(config) != "dict" { config := {} }
+	return {"name": "huggingface", "base_url": "https://router.huggingface.co/v1", "chat_path": "/chat/completions", "api_key_env": "HF_TOKEN", "default_model": get(config, "model", ""), "capabilities": {"streaming": true, "tool_calls": true, "json_mode": true}, "driver": driver()}
+}
+func describe(provider) { return {"id": "huggingface-openai-compatible", "protocol": "huggingface-inference-providers-openai-compatible-chat", "auth": {"mode": "bearer", "host": "router.huggingface.co"}, "capabilities": provider["capabilities"]} }
+func validate(provider) { if type(provider) != "dict" || get(provider, "base_url", "") == "" { return {"ok": false, "errors": [{"field": "base_url", "message": "Hugging Face provider requires a base URL."}] } }; return {"ok": true, "errors": []} }
+func encode_chat(context) {
+	options := context["resolved_options"]
+	payload := {"model": get(options, "model", get(context["provider"], "default_model", "")), "messages": context["messages"], "stream": get(options, "stream", false)}
+	for key in ["tools", "tool_choice", "temperature", "top_p", "max_tokens", "response_format"] { if has_key(options, key) { payload[key] := options[key] } }
+	return {"url": context["provider"]["base_url"] + "/chat/completions", "method": "POST", "headers": {"Content-Type": "application/json"}, "protected_headers": ["Content-Type", "Authorization"], "body": to_json(payload), "stream_mode": payload["stream"]}
+}
+func decode_chat(context) {
+	data := context["data"]
+	choices := get(data, "choices", [])
+	first := {}
+	if len(choices) > 0 { first := choices[0] }
+	message := get(first, "message", {})
+	usage_data := get(data, "usage", {})
+	return {"ok": true, "request_id": get(data, "id", ""), "model": get(data, "model", context["fallback_model"]), "output_text": get(message, "content", ""), "finish_reason": get(first, "finish_reason", "stop"), "tool_calls": get(message, "tool_calls", []), "usage": {"input_tokens": get(usage_data, "prompt_tokens", 0), "output_tokens": get(usage_data, "completion_tokens", 0), "total_tokens": get(usage_data, "total_tokens", 0)}, "raw_provider": data}
+}
+func decode_error(context) {
+	data := context["data"]
+	if type(data) != "dict" || has_key(data, "error") == 0 { return {"ok": false, "matched": false} }
+	error_data := get(data, "error", {})
+	message := error_data
+	if type(error_data) == "dict" { message := get(error_data, "message", "Hugging Face request failed") }
+	return {"ok": false, "matched": true, "category": "provider", "message": message, "provider_code": "huggingface_error", "raw_provider": data}
+}
+func driver() { return {"contract": "ai-sdk-provider-driver", "version": "1.0.0", "id": "huggingface-openai-compatible", "describe": describe, "validate": validate, "encode_chat": encode_chat, "decode_chat": decode_chat, "decode_error": decode_error} }
+export huggingface_provider := provider_impl
+export huggingface_driver := driver
