@@ -1,6 +1,6 @@
 [package]
 name = "huggingface"
-version = "0.1.0"
+version = "0.1.1"
 description = "Native Hugging Face Inference Providers client for Kujo with an AI SDK chat driver."
 license = "MIT"
 authors = ["Kujolang <contact@kujolang.ai>"]

@@ -95,7 +95,7 @@ redaction, malformed response handling, and native transport injection.
 
 ## Clean-Room Install
 
-PASS — fresh Kennel project installed the immutable tag, resolved the immutable
+PASS — fresh Kennel project installed the immutable `v0.1.1` tag, resolved the immutable
 AI SDK dependency, generated and reinstalled the lockfile, and ran the installed
 consumer smoke with `KUJO_MODULE_PATH` unset.
 

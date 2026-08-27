@@ -14,8 +14,8 @@ Contract: `KUJO_PROVIDER_PACKAGE_CONTRACT_V1.md`, version `1.0.1`.
 | Kennel manifest/dependencies/exports | PASS | Immutable AI SDK tag, Kujo minimum, explicit exports. |
 | Clean-room distribution/reinstall | PASS | Fresh project and lockfile reinstall evidence in report. |
 | Installed consumer | PASS | Root import, native operation, provider, and transitive AI SDK smoke. |
-| Release metadata | PASS | Immutable `v0.1.0` tag and verified remote commit. |
+| Release metadata | PENDING | Re-run after the package-root export fix is tagged. |
 | Documentation/agent guidance | PASS | README, examples, reports, and AGENTS.md. |
 
-All applicable Contract v1 MUST requirements pass. Unsupported task families are
-not advertised and therefore do not create conformance failures.
+All applicable source Contract v1 MUST requirements pass. Distribution and
+release evidence is refreshed after the corrected immutable tag is validated.
