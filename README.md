@@ -12,7 +12,7 @@ chat and native inference tasks through the selected model and provider policy.
 The current package requires Kujo 1.6.0 or newer.
 
 ```bash
-kujo run /path/to/kennel/kennel.kujo -- add github:kujolang/huggingface@v0.1.2 --alias huggingface
+kujo run /path/to/kennel/kennel.kujo -- add github:kujolang/huggingface@fec569aded89beb9ce8addaea93503c915223e51 --alias huggingface
 kujo run /path/to/kennel/kennel.kujo -- install
 export HF_TOKEN=your-token
 ```
