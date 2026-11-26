@@ -1,4 +1,7 @@
-test_setup { from src.provider import huggingface_provider, huggingface_driver }
+test_setup {
+    from src.provider import huggingface_provider, huggingface_driver
+    from src.ai_sdk import create_client, chat_completion_stream
+}
 
 test "driver exposes the public contract and compatible chat descriptor" {
 	provider := huggingface_provider({"model": "fixture/model"})
@@ -16,4 +19,59 @@ test "driver handles provider errors" {
 	result := huggingface_driver()["decode_error"]({"data": {"error": {"message": "bad request", "type": "invalid_request_error"}}})
 	assert_true(result["matched"])
 	assert_equal(result["provider_code"], "huggingface_error")
+}
+
+test "SDK encoder preserves provider routing and prepared tool and media messages" {
+    provider := huggingface_provider({"model":"fixture/model","provider":"baseten"})
+    driver := huggingface_driver()
+    assert_true(provider["package_provider"])
+    assert_false(driver["validate"](huggingface_provider({"base_url":"https://elsewhere.example"}))["ok"])
+    messages := [
+        {"role":"user","content":[{"type":"text","text":"test"},{"type":"image_url","image_url":{"url":"https://media.example/image.png"}}]},
+        {"role":"assistant","content":"","tool_calls":[{"id":"call1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},
+        {"role":"tool","tool_call_id":"call1","content":"fixture"},
+    ]
+    context := {"provider":provider,"messages":messages,"resolved_options":{"model":"fixture/model:preferred","stream":false},"payload":{"model":"fixture/model","messages":messages,"stream":false}}
+    encoded := driver["encode_chat"](context)
+    payload := parse_json(encoded["body"])
+    assert_equal(payload["model"],"fixture/model:preferred")
+    assert_equal(payload["messages"],messages)
+    assert_equal(has_key(payload,"provider"),0)
+    context["resolved_options"] = {"model":"fixture/model","stream":false}
+    encoded = driver["encode_chat"](context)
+    assert_equal(parse_json(encoded["body"])["model"],"fixture/model:baseten")
+}
+
+test "SDK normalizes documented terminal stream usage and tool deltas" {
+    client := create_client(huggingface_provider({"model":"fixture/model","provider":"preferred"}),"fixture-key")
+    transport := func(url, options) {
+        assert_equal(url,"https://router.huggingface.co/v1/chat/completions")
+        assert_equal(options["redirects"],"none")
+        assert_equal(options["_headers"]["Authorization"],"Bearer fixture-key")
+        body := parse_json(options["_body"])
+        assert_equal(body["model"],"fixture/model:preferred")
+        assert_equal(body["stream_options"]["include_usage"],true)
+        return Ok({"_status":200,"_stream_chunks":[
+            "data: {\"id\":\"hf-stream\",\"choices\":[{\"delta\":{\"content\":\"look\",\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\"}}]}}]}\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\r\n\r\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":2,\"total_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":3}}}\r\n\r\ndata: [DONE]\r\n\r\n"
+        ]})
+    }
+    result := chat_completion_stream(client,[{"role":"user","content":"test"}],{"transport":transport,"max_retries":0},null)
+    assert_true(result["ok"])
+    assert_equal(result["output_text"],"look")
+    assert_equal(result["request_id"],"hf-stream")
+    assert_equal(result["finish_reason"],"tool_calls")
+    assert_equal(result["usage"]["total_tokens"],10)
+    assert_equal(result["usage"]["cached_input_tokens"],3)
+    assert_equal(result["tool_calls"][0]["function"]["arguments"],"{}")
+}
+
+test "the driver rejects missing chat choices and interrupted streams" {
+    driver := huggingface_driver()
+    assert_false(driver["decode_chat"]({"data":{"choices":false},"fallback_model":"fixture/model"})["ok"])
+    assert_false(driver["decode_stream"]({"body_text":"data: {\"choices\":[]}\n\ndata: [DONE]\n\n","fallback_model":"fixture/model"})["ok"])
+    error := driver["decode_error"]({"status_code":401,"data":{"error":{"message":"denied","code":"bad_token"}}})
+    assert_equal(error["category"],"auth")
+    assert_equal(error["provider_code"],"bad_token")
 }

@@ -1,4 +1,4 @@
-test_setup { from src.huggingface import create_client, chat, feature_extraction }
+test_setup { from src.huggingface import create_client, chat, feature_extraction, list_models }
 
 test "client defaults to approved router and bearer auth" {
 	client := create_client({"token": "fixture-token", "transport": func(url, options) {
@@ -12,8 +12,8 @@ test "client defaults to approved router and bearer auth" {
 
 test "feature extraction preserves native task path" {
 	client := create_client({"transport": func(url, options) {
-		assert_equal(url, "https://router.huggingface.co/hf-inference/pipeline/feature-extraction")
-		assert_equal(contains(options["_body"], "sentence-transformers"), 1)
+		assert_equal(url, "https://router.huggingface.co/hf-inference/models/sentence-transformers/all-MiniLM-L6-v2/pipeline/feature-extraction")
+		assert_equal(parse_json(options["_body"]), {"inputs":["hello"]})
 		return Ok({"_status": 200, "_body": "[[0.1,0.2]]"})
 	}})
 	result := feature_extraction(client, {"model": "sentence-transformers/all-MiniLM-L6-v2", "inputs": ["hello"]})
@@ -32,4 +32,96 @@ test "errors redact the HF token" {
 	result := chat(client, {"model": "fixture/model", "messages": []})
 	assert_false(result["ok"])
 	assert_equal(contains(result["message"], "fixture-secret"), 0)
+}
+
+test "routing suffix and native responses preserve the documented chat contract" {
+    client := create_client({"base_url":"HTTPS://ROUTER.HUGGINGFACE.CO:443/v1/","token":"fixture-token","model":"fixture/model","provider":"baseten","transport":func(url, options) {
+        assert_equal(url,"https://router.huggingface.co/v1/chat/completions")
+        assert_equal(options["redirects"],"none")
+        payload := parse_json(options["_body"])
+        assert_equal(payload["model"],"fixture/model:baseten")
+        assert_equal(has_key(payload,"provider"),0)
+        assert_equal(payload["tool_choice"],"auto")
+        return Ok({"_status":200,"_headers":{"X-Request-Id":"receipt"},"_body":"{\"choices\":[{\"message\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":8}}"})
+    }})
+    result := chat(client,{"messages":[],"tool_choice":"auto"})
+    assert_true(result["ok"])
+    assert_equal(result["request_id"],"receipt")
+    assert_equal(result["output_text"],"hello")
+    assert_equal(result["data"]["usage"]["total_tokens"],8)
+}
+
+test "model discovery is a bodyless GET and invalid task routing stops before transport" {
+    client := create_client({"token":"","timeout":8,"transport":func(url, options) {
+        assert_equal(url,"https://router.huggingface.co/v1/models")
+        assert_equal(options["method"],"GET")
+        assert_equal(options["timeout"],8)
+        assert_equal(options["redirects"],"none")
+        assert_equal(has_key(options,"_body"),0)
+        assert_equal(has_key(options["_headers"],"Authorization"),0)
+        return Ok({"_status":200,"_body":"{\"data\":[{\"id\":\"fixture/model\"}]}"})
+    }})
+    models := list_models(client)
+    assert_true(models["ok"])
+    assert_equal(models["data"]["data"][0]["id"],"fixture/model")
+    assert_false(feature_extraction(client,{"model":"fixture/model","inputs":["text"],"provider":"other"})["ok"])
+    assert_false(feature_extraction(client,{"model":"fixture/model","inputs":[8]})["ok"])
+    assert_false(list_models(create_client({"base_url":17}))["ok"])
+}
+
+test "native chat handles fragmented multiline events and incomplete streams" {
+    config := {"model":"fixture/model","token":"fixture-token","transport":func(url, options) {
+        assert_equal(options["stream"],true)
+        assert_equal(options["_headers"]["Accept"],"text/event-stream")
+        return Ok({"_status":200,"_stream_chunks":[
+            ": ping\r\n\r\ndata: {\"id\":\"stream-id\",\r\ndata: \"choices\":[{\"delta\":{\"content\":\"hel",
+            "lo\"},\"finish_reason\":\"length\"}]}\r\n\r\ndata: [DO",
+            "NE]\r\n\r\n"
+        ]})
+    }}
+    result := chat(create_client(config),{"stream":true,"messages":[]})
+    assert_true(result["ok"])
+    assert_equal(result["request_id"],"stream-id")
+    assert_equal(result["output_text"],"hello")
+    assert_equal(result["events"][0]["choices"][0]["finish_reason"],"length")
+
+    config["transport"] = func(url, options) {
+        return Ok({"_status":200,"_body":"data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"})
+    }
+    result = chat(create_client(config),{"stream":true,"messages":[]})
+    assert_false(result["ok"])
+}
+
+test "successful responses scrub escaped token values and malformed success fails" {
+    token := "fixture:\"quoted"
+    config := {"model":"fixture/model","token":token,"transport":func(url, options) {
+        key := replace(options["_headers"]["Authorization"],"Bearer ","")
+        payload := {"choices":[{"message":{"content":"echo " + key}}],"usage":{"total_tokens":8}}
+        return Ok({"_status":200,"_body":to_json(payload)})
+    }}
+    result := chat(create_client(config),{"messages":[]})
+    assert_true(result["ok"])
+    assert_equal(result["output_text"],"echo [REDACTED]")
+    assert_equal(result["data"]["usage"]["total_tokens"],8)
+    assert_equal(contains(to_json(result),"fixture:"),0)
+
+    config["transport"] = func(url, options) { return Ok({"_status":200,"_body":"{\"choices\":true}"}) }
+    assert_false(chat(create_client(config),{"messages":[]})["ok"])
+    config["transport"] = func(url, options) { throw("callback details") }
+    result = chat(create_client(config),{"messages":[]})
+    assert_false(result["ok"])
+    assert_equal(result["message"],"Hugging Face transport raised an exception.")
+}
+
+test "native streaming scrubs a token reconstructed across text chunks" {
+    client := create_client({"model":"fixture/model","token":"fictional-key","transport":func(url, options) {
+        return Ok({"_status":200,"_stream_chunks":[
+            "data: {\"choices\":[{\"delta\":{\"content\":\"fictional-\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"key\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+        ]})
+    }})
+    result := chat(client,{"stream":true,"messages":[]})
+    assert_true(result["ok"])
+    assert_equal(result["output_text"],"[REDACTED]")
+    assert_equal(result["events"],[])
 }

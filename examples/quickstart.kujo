@@ -14,4 +14,9 @@ result := chat(client, {
 	],
 })
 
-print(result["output_text"])
+if result["ok"] {
+    print(result["output_text"])
+} else {
+    print(result["message"])
+    exit(1)
+}

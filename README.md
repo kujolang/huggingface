@@ -9,9 +9,12 @@ chat and native inference tasks through the selected model and provider policy.
 
 ## Install
 
+The current package requires Kujo 1.6.0 or newer.
+
 ```bash
-kujo kennel add github:kujolang/huggingface@v0.1.2
-kujo kennel install
+kujo run /path/to/kennel/kennel.kujo -- add github:kujolang/huggingface@v0.1.2 --alias huggingface
+kujo run /path/to/kennel/kennel.kujo -- install
+export HF_TOKEN=your-token
 ```
 
 ## 30-second quick start
@@ -34,15 +37,21 @@ request := {
 }
 
 result := chat(client, request)
-print(result["output_text"])
+if result["ok"] {
+    print(result["output_text"])
+} else {
+    print(result["message"])
+    exit(1)
+}
 ```
 
 ## Native Provider API
 
-The native client follows the Hugging Face Inference Providers mental model:
-the model selects the routed task, while `provider` can be `auto` or a named
-Inference Provider. Models can also use `:fastest`, `:cheapest`, and
-`:preferred` policies.
+For chat, `provider` defaults to `auto`. A named provider becomes a
+suffix on the model ID. An explicit suffix on the model takes precedence,
+including routing policies such as `:fastest`, `:cheapest`, and
+`:preferred`. Pass `"stream": true` for buffered SSE events and joined
+`output_text`.
 
 ```kujo
 from huggingface import create_client, chat, feature_extraction, list_models
@@ -70,8 +79,9 @@ embedding_result := feature_extraction(client, {
 models_result := list_models(client)
 ```
 
-Use native task operations for feature extraction, text-to-image, speech, and
-other Inference Provider tasks. The OpenAI-compatible endpoint is chat-only.
+Native feature extraction uses the HF Inference provider and returns the vector
+data in `result["data"]`. Native model listing uses the chat router's model
+catalog and accepts an optional token. The AI SDK adapter covers chat.
 
 ## AI SDK integration
 
@@ -101,14 +111,19 @@ print(result["text"])
 ## Authentication and security
 
 Set `HF_TOKEN` with a Hugging Face token that has Inference Providers access.
-The client sends it only to approved Hugging Face HTTPS hosts, rejects embedded
-URL credentials and unsafe remote HTTP, and redacts it from native errors.
+The client sends it to the official HTTPS router at
+`router.huggingface.co` and disables redirects. Native results and errors
+are scrubbed for the configured token. The package accepts the router origin
+or its `/v1` base as configuration.
 
 ## Testing and docs
 
+From the source checkout, install the pinned SDK dependency and run the gate.
+
 ```bash
+kujo run /path/to/kennel/kennel.kujo -- install
 bash scripts/release_quality_gate.sh
 ```
 
-Default tests are deterministic and credential-free. See the implementation
+The tests use deterministic, credential-free fixtures. See the implementation
 and conformance reports in [`docs/`](docs/).

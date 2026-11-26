@@ -1,73 +1,298 @@
-func get(obj, key, fallback) {
-	if type(obj) == "dict" && has_key(obj, key) { return obj[key] }
-	return fallback
+ROUTER := "https://router.huggingface.co"
+
+func get(value, key, fallback) {
+    if type(value) == "dict" && has_key(value, key) { return value[key] }
+    return fallback
 }
 
-func trim_slash(value) {
-	result := trim(value)
-	if ends_with(result, "/") { return substring(result, 0, len(result) - 1) }
-	return result
+func endpoint(value) {
+    if type(value) != "string" { return "" }
+    url := lower(trim(value))
+    if ends_with(url, "/") { url = substring(url, 0, len(url) - 1) }
+    for allowed in [ROUTER, ROUTER + "/v1", ROUTER + ":443", ROUTER + ":443/v1"] {
+        if url == allowed { return ROUTER }
+    }
+    return ""
 }
 
-func host_of(url) {
-	parts := split(url, "/")
-	if len(parts) >= 3 { return lower(parts[2]) }
-	return ""
+func valid_model_id(model) {
+    if type(model) != "string" || len(model) > 256 { return false }
+    return regex_match(model, "\\A[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)?\\z")
 }
 
-func valid_host(url) {
-	if type(url) != "string" || trim(url) == "" { return {"ok": false, "error": "Hugging Face endpoint must be a non-empty URL."} }
-	value := trim_slash(url)
-	if contains(value, "@") || contains(value, "?") || contains(value, "#") || contains(value, "\r") || contains(value, "\n") { return {"ok": false, "error": "Hugging Face endpoint contains unsafe URL characters."} }
-	host := host_of(value)
-	if host != "huggingface.co" && host != "router.huggingface.co" {
-		if ends_with(host, ".huggingface.co") { }
-		else { return {"ok": false, "error": "Hugging Face endpoint host is not approved."} }
-	}
-	if contains(lower(value), "http://") { return {"ok": false, "error": "Remote Hugging Face endpoints must use HTTPS."} }
-	if contains(lower(value), "https://") { return {"ok": true, "host": value} }
-	return {"ok": false, "error": "Remote Hugging Face endpoints must use HTTPS."}
+func valid_route(route) {
+    return type(route) == "string" && regex_match(route, "\\A[a-z0-9][a-z0-9-]{0,62}\\z")
+}
+
+func routed_model(model, provider) {
+    if type(model) != "string" || len(model) > 320 { return "" }
+    parts := split(model, ":")
+    if len(parts) > 2 || !valid_model_id(parts[0]) { return "" }
+    if len(parts) == 2 {
+        if valid_route(parts[1]) { return model }
+        return ""
+    }
+    if provider == "" || provider == "auto" { return model }
+    if !valid_route(provider) { return "" }
+    return model + ":" + provider
+}
+
+func redact(text, token) {
+    if type(text) != "string" || token == "" { return text }
+    return replace(text, token, "[REDACTED]")
+}
+
+func redact_diagnostic(text, token) {
+    if token == "" { return text }
+    literal := to_json(token)
+    escaped := substring(literal, 1, len(literal) - 1)
+    return redact(redact(text, escaped), token)
+}
+
+func redact_data(data, token) {
+    if token == "" { return data }
+    if type(data) == "string" { return redact(data, token) }
+    if type(data) != "dict" && type(data) != "array" { return data }
+    encoded := to_json(data)
+    literal := to_json(token)
+    if contains(encoded, substring(literal, 1, len(literal) - 1)) == 0 { return data }
+    // Decode string tokens before redacting them, preserving typed numbers.
+    pattern := "\"(?:[^\"\\\\]|\\\\.)*\""
+    literals := regex_split(encoded, pattern)
+    strings := regex_find_all(encoded, pattern)
+    slots := len(strings) + len(literals)
+    if slots > 1000000 { return null }
+    fragments := range(0, slots)
+    i := 0
+    for text in strings {
+        fragments[i * 2] = literals[i]
+        fragments[i * 2 + 1] = to_json(redact(parse_json(text), token))
+        i = i + 1
+    }
+    fragments[i * 2] = literals[i]
+    return parse_json(join(fragments, ""))
+}
+
+func parse_payload(body) {
+    if type(body) != "string" || byte_length(body) > 8388608 { return null }
+    try { return parse_json(body) } except error { return null }
 }
 
 func create_client_impl(config) {
-	if type(config) != "dict" { config := {} }
-	base_url := trim_slash(get(config, "base_url", "https://router.huggingface.co"))
-	check := valid_host(base_url)
-	token := get(config, "token", env("HF_TOKEN"))
-	if type(token) != "string" { token := "" }
-	return {"base_url": base_url, "token": token, "model": get(config, "model", ""), "provider": get(config, "provider", "auto"), "timeout": get(config, "timeout", 60.0), "transport": get(config, "transport", null), "validation_error": get(check, "error", "")}
+    origin := endpoint(get(config, "base_url", ROUTER))
+    token := get(config, "token", null)
+    if token == null { token = env("HF_TOKEN") }
+    if type(token) != "string" { token = "" }
+    problem := ""
+    if origin == "" { problem = "Hugging Face requests require the official HTTPS router." }
+    return {"base_url":origin,"token":token,"model":get(config,"model",""),"provider":get(config,"provider","auto"),"timeout":get(config,"timeout",60.0),"transport":get(config,"transport",null),"validation_error":problem}
 }
 
-func redact(value, secret) { if type(value) == "string" && type(secret) == "string" && secret != "" { return replace(value, secret, "[REDACTED]") }; return value }
-func headers(client) { result := {"Content-Type": "application/json"}; if get(client, "token", "") != "" { result["Authorization"] := "Bearer " + client["token"] }; return result }
-func transport_for(client) { if type(get(client, "transport", null)) == "function" { return client["transport"] }; return http_request }
+func stream_events(chunks, body) {
+    failed := {"ok":false,"events":[]}
+    text := body
+    if type(chunks) == "array" && len(chunks) > 0 {
+        total := 0
+        for chunk in chunks {
+            if type(chunk) != "string" { return failed }
+            total = total + byte_length(chunk)
+            if total > 8388608 { return failed }
+        }
+        text = join(chunks, "")
+    }
+    if type(text) != "string" || byte_length(text) > 8388608 { return failed }
+    if contains(text, "\r") > 0 { text = replace(replace(text, "\r\n", "\n"), "\r", "\n") }
+    blocks := split(text, "\n\n")
+    if len(blocks) > 1000000 { return failed }
+    events := range(0, len(blocks))
+    count := 0
+    finished := false
+    for block in blocks {
+        data := ""
+        if starts_with(block,"data:") && contains(block,"\n") == 0 {
+            data = trim(substring(block,5,len(block)))
+        } else {
+            lines := []
+            for line in split(block, "\n") {
+                if starts_with(line, "data:") { lines = push(lines, substring(line, 5, len(line))) }
+            }
+            data = trim(join(lines, "\n"))
+        }
+        if data == "" { continue }
+        if data == "[DONE]" { return {"ok":finished,"events":slice(events,0,count)} }
+        event := parse_payload(data)
+        if type(event) != "dict" { return failed }
+        if has_key(event,"error") { return {"ok":true,"events":[event]} }
+        choices := get(event,"choices",null)
+        if type(choices) == "array" && len(choices) > 0 {
+            reason := get(choices[0],"finish_reason",null)
+            if type(reason) == "string" && reason != "" { finished = true }
+        }
+        events[count] = event
+        count = count + 1
+    }
+    return failed
+}
 
-func call(client, operation, path, payload) {
-	if get(client, "validation_error", "") != "" { return {"ok": false, "operation": operation, "message": client["validation_error"]} }
-	body := ""
-	if type(payload) == "dict" { body := to_json(payload) }
-	options := {"method": "POST", "timeout": get(client, "timeout", 60.0), "_headers": headers(client), "_body": body}
-	result := transport_for(client)(client["base_url"] + path, options)
-	match result {
-		case Err(error): { return {"ok": false, "operation": operation, "message": redact(to_string(error), client["token"])} }
-		case Ok(response): {
-			status := get(response, "_status", get(response, "status", 0))
-			response_body := get(response, "_body", get(response, "body", ""))
-			if status < 200 || status > 299 { return {"ok": false, "operation": operation, "status_code": status, "message": redact(response_body, client["token"]), "request_id": ""} }
-			parsed := null
-			try { parsed = parse_json(response_body) } except err { return {"ok": false, "operation": operation, "message": "Malformed Hugging Face JSON response."} }
-			return {"ok": true, "operation": operation, "status_code": status, "data": parsed, "request_id": ""}
-		}
-	}
+func failure(operation, message, status, id) {
+    return {"ok":false,"operation":operation,"status_code":status,"message":message,"request_id":id}
+}
+
+func request_id(response, token) {
+    headers := get(response, "_headers", get(response, "headers", {}))
+    if type(headers) != "dict" { return "" }
+    for key in keys(headers) {
+        if lower(key) == "x-request-id" && type(headers[key]) == "string" { return redact(headers[key], token) }
+    }
+    return ""
+}
+
+func provider_message(data, fallback) {
+    error := get(data, "error", null)
+    message := get(error, "message", error)
+    if type(message) == "string" && message != "" { return message }
+    return fallback
+}
+
+func native_stream_response(operation, status, id, token, events) {
+    pieces := range(0,len(events))
+    index := 0
+    for event in events {
+        if has_key(event, "error") {
+            return failure(operation, redact(provider_message(event, "Hugging Face returned a stream error."), token), status, id)
+        }
+        event_id := get(event, "id", "")
+        if id == "" && type(event_id) == "string" { id = redact(event_id, token) }
+        choices := get(event, "choices", null)
+        pieces[index] = ""
+        if type(choices) == "array" && len(choices) > 0 {
+            text := get(get(choices[0],"delta",{}),"content","")
+            if type(text) == "string" { pieces[index] = text }
+        }
+        index = index + 1
+    }
+    text := join(pieces, "")
+    safe_text := redact(text, token)
+    safe_events := []
+    if safe_text == text { safe_events = redact_data(events, token) }
+    return {"ok":true,"operation":operation,"status_code":status,"request_id":id,"data":null,"events":safe_events,"output_text":safe_text}
+}
+
+func decode_response(operation, response, token, streaming) {
+    status := get(response, "_status", get(response, "status", 0))
+    if type(status) != "int" || status < 100 || status > 599 {
+        return failure(operation, "Hugging Face returned an invalid HTTP status.", 0, "")
+    }
+    body := get(response, "_body", get(response, "body", ""))
+    id := request_id(response, token)
+    if streaming && status >= 200 && status <= 299 {
+        parsed := stream_events(get(response,"_stream_chunks",get(response,"stream_chunks",null)), body)
+        if !parsed["ok"] { return failure(operation, "Hugging Face returned an incomplete or invalid event stream.", status, id) }
+        return native_stream_response(operation,status,id,token,parsed["events"])
+    }
+    data := redact_data(parse_payload(body), token)
+    data_id := get(data, "id", "")
+    if id == "" && type(data_id) == "string" { id = data_id }
+    if status < 200 || status > 299 || (type(data) == "dict" && has_key(data, "error")) {
+        fallback := "Hugging Face request failed."
+        if type(body) == "string" && byte_length(body) <= 8388608 && data == null && body != "" { fallback = redact_diagnostic(body, token) }
+        return failure(operation, provider_message(data, fallback), status, id)
+    }
+    if operation == "feature_extraction" && type(data) == "array" {
+        return {"ok":true,"operation":operation,"status_code":status,"request_id":id,"data":data}
+    }
+    if operation == "list_models" && type(get(data,"data",null)) == "array" {
+        return {"ok":true,"operation":operation,"status_code":status,"request_id":id,"data":data}
+    }
+    choices := get(data, "choices", null)
+    if operation == "chat" && type(choices) == "array" && len(choices) > 0 && type(get(choices[0],"message",null)) == "dict" {
+        message := choices[0]["message"]
+        text := get(message,"content","")
+        if type(text) != "string" { text = "" }
+        return {"ok":true,"operation":operation,"status_code":status,"request_id":id,"data":data,"output_text":text}
+    }
+    return failure(operation, "Hugging Face returned an invalid JSON response.", status, id)
+}
+
+func request(client, operation, path, payload, streaming) {
+    origin := get(client, "base_url", "")
+    if origin != ROUTER { return failure(operation, "Hugging Face requests require the official HTTPS router.", 0, "") }
+    token := get(client, "token", "")
+    if type(token) != "string" || regex_match(token, "[\\x00-\\x20\\x7f]") || (operation == "chat" && token == "") {
+        return failure(operation, "Hugging Face chat needs a valid bearer HF_TOKEN.", 0, "")
+    }
+    timeout := get(client, "timeout", 60.0)
+    if (type(timeout) != "float" && type(timeout) != "int") || timeout <= 0 || timeout - timeout != 0 {
+        return failure(operation, "Hugging Face timeout must be a positive finite number.", 0, "")
+    }
+    headers := {}
+    if token != "" { headers["Authorization"] := "Bearer " + token }
+    options := {"method":"GET","timeout":timeout,"redirects":"none"}
+    if payload != null {
+        headers["Content-Type"] := "application/json"
+        options["method"] = "POST"
+        options["_body"] := to_json(payload)
+    }
+    if streaming {
+        headers["Accept"] := "text/event-stream"
+        options["stream"] := true
+    }
+    options["_headers"] := headers
+    transport := get(client, "transport", null)
+    if type(transport) != "function" { transport = http_request }
+    result := null
+    try { result = transport(origin + path, options) } except error {
+        return failure(operation, "Hugging Face transport raised an exception.", 0, "")
+    }
+    match result {
+        case Err(error): { return failure(operation, redact_diagnostic(to_string(error),token), 0, "") }
+        case Ok(response): { return decode_response(operation,response,token,streaming) }
+        case other: { return failure(operation, "Hugging Face transport must return a Result.", 0, "") }
+    }
+}
+
+func chat_impl(client, options) {
+    model := routed_model(get(options,"model",get(client,"model","")),get(options,"provider",get(client,"provider","auto")))
+    if model == "" || type(get(options,"messages",null)) != "array" {
+        return failure("chat", "Hugging Face chat needs a model ID and messages.", 0, "")
+    }
+    streaming := get(options,"stream",false)
+    if type(streaming) != "bool" { return failure("chat", "The stream option must be a boolean.", 0, "") }
+    payload := {"model":model}
+    for key in keys(options) {
+        if key != "model" && key != "provider" { payload[key] := options[key] }
+    }
+    return request(client, "chat", "/v1/chat/completions", payload, streaming)
+}
+
+func feature_extraction_impl(client, options) {
+    model := get(options,"model",get(client,"model",""))
+    provider := get(options,"provider",get(client,"provider","auto"))
+    inputs := get(options,"inputs",null)
+    if !valid_model_id(model) || (type(inputs) != "string" && type(inputs) != "array") {
+        return failure("feature_extraction", "Feature extraction needs a Hub model ID and text inputs.", 0, "")
+    }
+    if type(inputs) == "array" {
+        if len(inputs) == 0 { return failure("feature_extraction", "Feature extraction needs at least one input.", 0, "") }
+        for input in inputs {
+            if type(input) != "string" { return failure("feature_extraction", "Feature extraction inputs must be strings.", 0, "") }
+        }
+    }
+    if provider != "" && provider != "auto" && provider != "hf-inference" {
+        return failure("feature_extraction", "Feature extraction uses the HF Inference provider.", 0, "")
+    }
+    payload := {}
+    for key in keys(options) {
+        if key != "model" && key != "provider" { payload[key] := options[key] }
+    }
+    return request(client, "feature_extraction", "/hf-inference/models/" + model + "/pipeline/feature-extraction", payload, false)
 }
 
 export create_client := create_client_impl
-export chat := func(client, options) {
-	if type(options) != "dict" { options := {} }
-	payload := options
-	if has_key(payload, "model") == 0 { payload["model"] := client["model"] }
-	if get(client, "provider", "auto") != "" && has_key(payload, "provider") == 0 { payload["provider"] := client["provider"] }
-	return call(client, "chat", "/v1/chat/completions", payload)
-}
-export feature_extraction := func(client, options) { return call(client, "feature_extraction", "/hf-inference/pipeline/feature-extraction", options) }
-export list_models := func(client) { return call(client, "list_models", "/v1/models", {}) }
+export chat := chat_impl
+export feature_extraction := feature_extraction_impl
+export list_models := func(client) { return request(client,"list_models","/v1/models",null,false) }
+export hf_router_endpoint := endpoint
+export hf_routed_model := routed_model
+export hf_stream_events := stream_events
+export HF_ROUTER := ROUTER
