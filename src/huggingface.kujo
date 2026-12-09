@@ -104,8 +104,7 @@ func stream_events(chunks, body) {
     if contains(text, "\r") > 0 { text = replace(replace(text, "\r\n", "\n"), "\r", "\n") }
     blocks := split(text, "\n\n")
     if len(blocks) > 1000000 { return failed }
-    events := range(0, len(blocks))
-    count := 0
+    events := []
     finished := false
     for block in blocks {
         data := ""
@@ -119,7 +118,7 @@ func stream_events(chunks, body) {
             data = trim(join(lines, "\n"))
         }
         if data == "" { continue }
-        if data == "[DONE]" { return {"ok":finished,"events":slice(events,0,count)} }
+        if data == "[DONE]" { return {"ok":finished,"events":events} }
         event := parse_payload(data)
         if type(event) != "dict" { return failed }
         if has_key(event,"error") { return {"ok":true,"events":[event]} }
@@ -128,8 +127,7 @@ func stream_events(chunks, body) {
             reason := get(choices[0],"finish_reason",null)
             if type(reason) == "string" && reason != "" { finished = true }
         }
-        events[count] = event
-        count = count + 1
+        events = push(events,event)
     }
     return failed
 }
