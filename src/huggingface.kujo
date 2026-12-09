@@ -244,10 +244,10 @@ func request(client, operation, path, payload, streaming) {
     try { result = transport(origin + path, options) } except error {
         return failure(operation, "Hugging Face transport raised an exception.", 0, "")
     }
+    if type(result) != "result" { return failure(operation, "Hugging Face transport must return a Result.", 0, "") }
     match result {
         case Err(error): { return failure(operation, redact_diagnostic(to_string(error),token), 0, "") }
         case Ok(response): { return decode_response(operation,response,token,streaming) }
-        case other: { return failure(operation, "Hugging Face transport must return a Result.", 0, "") }
     }
 }
 

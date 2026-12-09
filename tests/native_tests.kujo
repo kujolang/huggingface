@@ -125,3 +125,12 @@ test "native streaming scrubs a token reconstructed across text chunks" {
     assert_equal(result["output_text"],"[REDACTED]")
     assert_equal(result["events"],[])
 }
+
+test "malformed native transport reply returns a structured failure" {
+    client := create_client({"token":"fixture-token","transport":func(url,options) {
+        return {"_status":200,"_body":"{}"}
+    }})
+    result := chat(client,{"model":"openai/fixture","messages":[{"role":"user","content":"Hello"}]})
+    assert_false(result["ok"])
+    assert_equal(result["message"],"Hugging Face transport must return a Result.")
+}
