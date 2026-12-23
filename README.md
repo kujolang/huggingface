@@ -1,6 +1,6 @@
 # Hugging Face Provider for Kujo
 
-[![Version](https://img.shields.io/badge/version-0.1.2-black)](https://github.com/kujolang/huggingface/releases/tag/v0.1.2)
+[![Version](https://img.shields.io/badge/version-0.2.0-black)](https://github.com/kujolang/huggingface/releases/tag/v0.2.0)
 [![License](https://img.shields.io/badge/license-MIT-black)](LICENSE)
 [![built with Kujo](https://img.shields.io/badge/built%20with-Kujo-black)](https://github.com/kujolang/kujo)
 
@@ -9,10 +9,12 @@ chat and native inference tasks through the selected model and provider policy.
 
 ## Install
 
+Verified offline with Kujo 1.11.0 and Kennel 1.2.1. The package pins AI SDK commit f3126dded28102f40d0ddecd50a559105c66f905. This commit is newer than AI SDK v1.2.0. The driver tests require the pinned SDK and fail with v1.2.0.
+
 The current package requires Kujo 1.6.0 or newer.
 
 ```bash
-kujo run /path/to/kennel/kennel.kujo -- add github:kujolang/huggingface@fec569aded89beb9ce8addaea93503c915223e51 --alias huggingface
+kujo run /path/to/kennel/kennel.kujo -- add github:kujolang/huggingface@v0.2.0 --alias huggingface
 kujo run /path/to/kennel/kennel.kujo -- install
 export HF_TOKEN=your-token
 ```
